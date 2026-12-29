@@ -111,6 +111,16 @@ final actor SRTSocket {
         }
     }
 
+    deinit {
+        // Closes a socket that stopRunning() never saw: a failed attempt, the replacement that
+        // SRTConnection prepares for the next one, or a connection that was never opened.
+        // stopRunning() and makeSocketError() clear the handle when they close it, and a running
+        // socket is retained by its own send task, so no handle is closed twice or while in use.
+        if socket != SRT_INVALID_SOCK {
+            srt_close(socket)
+        }
+    }
+
     func getSocketOption(_ name: SRTSocketOption.Name) throws -> SRTSocketOption {
         return try SRTSocketOption(name: name, socket: socket)
     }

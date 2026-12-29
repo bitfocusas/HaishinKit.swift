@@ -40,6 +40,34 @@ import libsrt
         }
     }
 
+    @Test func droppedSocketClosesItsHandle() async throws {
+        srt_startup()
+        defer { srt_cleanup() }
+        let handle = srt_create_socket()
+        var socket: SRTSocket? = try await SRTSocket(socket: handle, options: [])
+        #expect(await socket?.status == .`init`)
+        socket = nil
+        #expect(srt_getsockstate(handle).rawValue >= SRTS_CLOSING.rawValue)
+    }
+
+    /// close() right after connect() used to leave a network monitor that kept the connection, and
+    /// with it one native socket, for the life of the process.
+    @Test func connectionClosedRightAfterConnectIsReleased() async throws {
+        weak var released: SRTConnection?
+        for _ in 0..<5 {
+            try await withListener("srt://:10009") { connection, accepting in
+                try await connection.connect(URL(string: "srt://127.0.0.1:10009?conntimeo=1000"))
+                try await accepting.value
+                released = connection
+                await connection.close()
+            }
+            for _ in 0..<100 where released != nil {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(released == nil)
+        }
+    }
+
     private func withListener(
         _ uri: String,
         operation: (SRTConnection, Task<Void, any Error>) async throws -> Void

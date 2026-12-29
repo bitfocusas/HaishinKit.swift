@@ -104,13 +104,24 @@ public actor SRTConnection: NetworkConnection {
                             break
                         case .listener:
                             listener = socket
-                            socket = try await listener?.accept(url.options)
+                            let accepted = try await listener?.accept(url.options)
                             await listener?.stopRunning()
                             listener = nil
+                            guard self.uri != nil else {
+                                // close() ran after the peer was accepted. It cannot have seen this
+                                // socket, and does nothing more once `uri` is nil.
+                                await accepted?.stopRunning()
+                                throw Error.invalidState
+                            }
+                            socket = accepted
                         case .rendezvous:
                             break
                         }
-                        connected = await socket?.status == .connected
+                        let connected = await socket?.status == .connected
+                        guard self.uri != nil else {
+                            throw Error.invalidState
+                        }
+                        self.connected = connected
                         continuation.resume()
                     } catch {
                         socket = SRTSocket()
@@ -123,9 +134,15 @@ public actor SRTConnection: NetworkConnection {
                     return
                 }
                 let networkMonitor = await socket.makeNetworkMonitor()
+                let events = await networkMonitor.event
+                // close() may have run since the connection was made. Nothing would stop a monitor
+                // started after it, and this task would keep the connection and its socket.
+                guard self.uri != nil, self.socket === socket else {
+                    return
+                }
                 self.networkMonitor = networkMonitor
                 await networkMonitor.startRunning()
-                for await event in await networkMonitor.event {
+                for await event in events {
                     for stream in streams {
                         await stream.dispatch(event)
                     }
@@ -148,6 +165,10 @@ public actor SRTConnection: NetworkConnection {
         guard uri != nil else {
             return
         }
+        // Cleared before the first suspension, so a connect() that finishes meanwhile sees that the
+        // connection is closed instead of installing a socket or a monitor that nothing stops.
+        uri = nil
+        connected = false
         await networkMonitor?.stopRunning()
         networkMonitor = nil
         for stream in streams {
@@ -157,8 +178,6 @@ public actor SRTConnection: NetworkConnection {
         socket = nil
         await listener?.stopRunning()
         listener = nil
-        uri = nil
-        connected = false
         socket = SRTSocket()
     }
 
